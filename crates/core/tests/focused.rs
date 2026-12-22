@@ -97,7 +97,7 @@ fn verifies_all_formats_against_unchanged_source() {
 fn identifies_images_before_text_extensions_and_restores_png_bytes() {
     use monazip_core::{
         extract::extract_archive,
-        focused::{ZstdTuning, analyze_focused_with_tuning},
+        focused::{ZstdTuning, analyze_focused_for_archive, analyze_focused_with_tuning},
     };
 
     let workspace = tempfile::tempdir().unwrap();
@@ -115,4 +115,21 @@ fn identifies_images_before_text_extensions_and_restores_png_bytes() {
     result.save_archive(&archive).unwrap();
     extract_archive(&archive, &restored, |_| {}, &cancel).unwrap();
     assert_eq!(fs::read(restored).unwrap(), bytes);
+
+    // Force the PNG-specific format even though Zstandard wins for this tiny fixture.
+    let result =
+        analyze_focused_for_archive(&path, 3, Format::PngPreflate, |_| {}, &cancel).unwrap();
+    let archive = workspace.path().join("image.png.mzpng");
+    let restored = workspace.path().join("restored-preflate.png");
+    assert!(result.report.png_preflate_trial.is_some());
+    result.save_archive(&archive).unwrap();
+    extract_archive(&archive, &restored, |_| {}, &cancel).unwrap();
+    assert_eq!(fs::read(restored).unwrap(), bytes);
+
+    let mut encoded = fs::read(&archive).unwrap();
+    encoded.pop();
+    fs::write(&archive, encoded).unwrap();
+    let rejected = workspace.path().join("rejected.png");
+    assert!(extract_archive(&archive, &rejected, |_| {}, &cancel).is_err());
+    assert!(!rejected.exists());
 }

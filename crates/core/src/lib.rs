@@ -9,6 +9,7 @@ mod jpegxl;
 mod lepton;
 mod models;
 mod optimizer;
+mod png_archive;
 mod rar;
 mod report;
 mod residual;

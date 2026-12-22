@@ -1,8 +1,8 @@
-use crate::{AnalysisError, block, check_cancel, jpegxl, lepton, unchanged};
+use crate::{AnalysisError, block, check_cancel, jpegxl, lepton, png_archive, unchanged};
 use serde::Serialize;
 use std::{
     fs::File,
-    io::{self, BufReader, BufWriter, Read, Seek, Write},
+    io::{self, BufReader, BufWriter, Cursor, Read, Seek, Write},
     path::Path,
     sync::atomic::AtomicBool,
     time::Instant,
@@ -82,6 +82,7 @@ fn extract(
     let is_jpeg_xl =
         signature.starts_with(jpegxl::CONTAINER_SIGNATURE) || signature.starts_with(b"\xff\x0a");
     let is_lepton = signature.starts_with(lepton::SIGNATURE);
+    let is_png = signature.starts_with(png_archive::SIGNATURE);
     source.rewind()?;
     let decoded = (|| {
         progress(0);
@@ -112,6 +113,17 @@ fn extract(
                 jpegxl::reconstruct(&tool, source.try_clone()?, &path, cancel)?;
             }
             Box::new(BufReader::new(File::open(path)?))
+        } else if is_png {
+            if !destination
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+            {
+                return Err(AnalysisError::InvalidOptions(
+                    "Geri açılan PNG için .png uzantılı bir hedef seçin.",
+                ));
+            }
+            Box::new(Cursor::new(png_archive::restore(&source, cancel)?))
         } else {
             Box::new(zstd::stream::read::Decoder::new(&source)?)
         };

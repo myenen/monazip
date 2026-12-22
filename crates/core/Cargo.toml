@@ -10,3 +10,4 @@ tempfile.workspace = true
 zstd = { version = "0.13", features = ["zstdmt"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+preflate-rs = "=0.7.6"

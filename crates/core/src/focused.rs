@@ -1,4 +1,6 @@
-use crate::{AnalysisError, block, check_cancel, jpegxl, lepton, rar, statistics, unchanged};
+use crate::{
+    AnalysisError, block, check_cancel, jpegxl, lepton, png_archive, rar, statistics, unchanged,
+};
 use flate2::{Compression, read::MultiGzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -46,6 +48,7 @@ pub enum Format {
     Zstd,
     JpegXl,
     Lepton,
+    PngPreflate,
     Gzip,
     Zip,
     Rar,
@@ -57,6 +60,7 @@ impl Format {
             Self::Zstd => "zst",
             Self::JpegXl => "jxl",
             Self::Lepton => "lep",
+            Self::PngPreflate => "mzpng",
             Self::Gzip => "gz",
             Self::Zip => "zip",
             Self::Rar => "rar",
@@ -64,7 +68,7 @@ impl Format {
     }
 
     pub fn from_image_extension(extension: &str) -> Option<Self> {
-        [Self::JpegXl, Self::Lepton]
+        [Self::JpegXl, Self::Lepton, Self::PngPreflate]
             .into_iter()
             .find(|format| extension.eq_ignore_ascii_case(format.extension()))
     }
@@ -74,6 +78,7 @@ impl Format {
             Self::Zstd => "MonaZip (.zst)",
             Self::JpegXl => "JPEG XL (.jxl)",
             Self::Lepton => "Lepton (.lep)",
+            Self::PngPreflate => "PNG Preflate (.mzpng)",
             Self::Gzip => "gzip (.gz)",
             Self::Zip => "ZIP (.zip)",
             Self::Rar => "RAR (.rar)",
@@ -123,6 +128,7 @@ pub struct FocusReport {
     pub archive_extension: &'static str,
     pub jpeg_xl_trial: Option<FormatMeasurement>,
     pub lepton_trial: Option<FormatMeasurement>,
+    pub png_preflate_trial: Option<FormatMeasurement>,
     pub zstd: FormatMeasurement,
     pub zstd_tuning: ZstdTuning,
     pub gzip: FormatMeasurement,
@@ -207,7 +213,7 @@ fn identify(path: &Path, source: &mut (impl Read + Seek)) -> Result<FileKind, An
     if header.starts_with(b"\xff\xd8\xff") {
         return Ok(FileKind::Jpeg);
     }
-    if header.starts_with(b"\x89PNG\r\n\x1a\n") {
+    if header.starts_with(png_archive::PNG_SIGNATURE) {
         return Ok(FileKind::Png);
     }
     if header.starts_with(b"GIF87a") || header.starts_with(b"GIF89a") {
@@ -252,7 +258,7 @@ struct Run<'a, F> {
     total: u64,
     format_count: u8,
     jpeg_xl_trial: bool,
-    lepton_trial: bool,
+    image_trial_count: u8,
     zstd_tuning: ZstdTuning,
     input: Vec<u8>,
     decoded: Vec<u8>,
@@ -260,14 +266,13 @@ struct Run<'a, F> {
 
 impl<F: FnMut(FocusProgress)> Run<'_, F> {
     fn notify(&mut self, format: Format, stage: Stage, processed_bytes: u64) {
-        let image_trials = u8::from(self.jpeg_xl_trial) + u8::from(self.lepton_trial);
         let format_index = match format {
             Format::Zstd => 0,
-            Format::JpegXl => 1,
+            Format::JpegXl | Format::PngPreflate => 1,
             Format::Lepton => 1 + u8::from(self.jpeg_xl_trial),
-            Format::Gzip => 1 + image_trials,
-            Format::Zip => 2 + image_trials,
-            Format::Rar => 3 + image_trials,
+            Format::Gzip => 1 + self.image_trial_count,
+            Format::Zip => 2 + self.image_trial_count,
+            Format::Rar => 3 + self.image_trial_count,
         };
         (self.progress)(FocusProgress {
             format,
@@ -368,7 +373,7 @@ impl<F: FnMut(FocusProgress)> Run<'_, F> {
                 self.transfer(&mut encoder, format)?;
                 encoder.finish().map_err(zip_error)?;
             }
-            Format::Rar | Format::JpegXl | Format::Lepton => {
+            Format::Rar | Format::JpegXl | Format::Lepton | Format::PngPreflate => {
                 unreachable!("Uses an external encoder")
             }
         }
@@ -389,7 +394,7 @@ impl<F: FnMut(FocusProgress)> Run<'_, F> {
                 let mut zip = ZipArchive::new(input).map_err(zip_error)?;
                 self.verify(zip.by_index(0).map_err(zip_error)?, format)?;
             }
-            Format::Rar | Format::JpegXl | Format::Lepton => {
+            Format::Rar | Format::JpegXl | Format::Lepton | Format::PngPreflate => {
                 unreachable!("Uses an external decoder")
             }
         }
@@ -406,19 +411,22 @@ impl<F: FnMut(FocusProgress)> Run<'_, F> {
         ))
     }
 
-    fn measure_jpeg_candidate(
+    fn measure_image_candidate(
         &mut self,
         format: Format,
         level: i32,
+        source_extension: &str,
         encode: impl FnOnce(&Path, &Path) -> Result<(), AnalysisError>,
         decode: impl FnOnce(&Path, &Path) -> Result<(), AnalysisError>,
     ) -> Result<(FormatMeasurement, File), AnalysisError> {
         let directory = tempfile::tempdir()?;
-        let source = directory.path().join("source.jpg");
+        let source = directory.path().join(format!("source.{source_extension}"));
         let archive = directory
             .path()
             .join(format!("archive.{}", format.extension()));
-        let restored = directory.path().join("restored.jpg");
+        let restored = directory
+            .path()
+            .join(format!("restored.{source_extension}"));
         let compression = Instant::now();
         let mut input = BufWriter::new(File::create(&source)?);
         self.transfer(&mut input, format)?;
@@ -507,7 +515,7 @@ fn with_source<F: FnMut(FocusProgress), R>(
         total: before.len(),
         format_count: 1,
         jpeg_xl_trial: false,
-        lepton_trial: false,
+        image_trial_count: 0,
         zstd_tuning: ZstdTuning::Standard,
         cancel,
         progress,
@@ -597,18 +605,20 @@ fn analyze_with_image_routing(
     let started = Instant::now();
     let rar_tool = rar::find();
     with_source(path.as_ref(), level, progress, cancel, |run, kind, name| {
-        let can_try = |format| {
-            matches!(kind, FileKind::Jpeg)
-                && requested_format.is_none_or(|requested| requested == format)
-        };
-        let jpeg_xl = can_try(Format::JpegXl).then(jpegxl::JpegXl::find).flatten();
-        let lepton = can_try(Format::Lepton).then(lepton::find).flatten();
+        let can_try = |format| requested_format.is_none_or(|requested| requested == format);
+        let jpeg_xl = (matches!(kind, FileKind::Jpeg) && can_try(Format::JpegXl))
+            .then(jpegxl::JpegXl::find)
+            .flatten();
+        let lepton = (matches!(kind, FileKind::Jpeg) && can_try(Format::Lepton))
+            .then(lepton::find)
+            .flatten();
+        let png_preflate = matches!(kind, FileKind::Png)
+            && can_try(Format::PngPreflate)
+            && run.total <= png_archive::MAX_SOURCE_BYTES as u64;
         run.jpeg_xl_trial = jpeg_xl.is_some();
-        run.lepton_trial = lepton.is_some();
-        run.format_count = 3
-            + u8::from(rar_tool.is_some())
-            + u8::from(run.jpeg_xl_trial)
-            + u8::from(run.lepton_trial);
+        run.image_trial_count =
+            u8::from(run.jpeg_xl_trial) + u8::from(lepton.is_some()) + u8::from(png_preflate);
+        run.format_count = 3 + u8::from(rar_tool.is_some()) + run.image_trial_count;
         let (zstd_level, applied_tuning) = if matches!(
             kind,
             FileKind::Jpeg | FileKind::Png | FileKind::Webp | FileKind::Gif
@@ -639,9 +649,10 @@ fn analyze_with_image_routing(
             };
         let jpeg_xl_trial = if let Some(tool) = jpeg_xl {
             let effort = if level >= 19 { 7 } else { 3 };
-            consider(run.measure_jpeg_candidate(
+            consider(run.measure_image_candidate(
                 Format::JpegXl,
                 effort,
+                "jpg",
                 |input, output| tool.compress(input, output, effort, cancel),
                 |input, output| {
                     jpegxl::reconstruct(&tool.decoder, File::open(input)?, output, cancel)
@@ -651,11 +662,30 @@ fn analyze_with_image_routing(
             None
         };
         let lepton_trial = if let Some(tool) = lepton {
-            consider(run.measure_jpeg_candidate(
+            consider(run.measure_image_candidate(
                 Format::Lepton,
                 0,
+                "jpg",
                 |input, output| lepton::convert(&tool, File::open(input)?, output, true, cancel),
                 |input, output| lepton::convert(&tool, File::open(input)?, output, false, cancel),
+            ))?
+        } else {
+            None
+        };
+        let png_preflate_trial = if png_preflate {
+            let level = if level >= 19 { 9 } else { 6 };
+            consider(run.measure_image_candidate(
+                Format::PngPreflate,
+                level,
+                "png",
+                |input, output| {
+                    png_archive::compress(File::open(input)?, File::create(output)?, level, cancel)
+                },
+                |input, output| {
+                    let restored = png_archive::restore(File::open(input)?, cancel)?;
+                    std::fs::write(output, restored)?;
+                    Ok(())
+                },
             ))?
         } else {
             None
@@ -663,7 +693,7 @@ fn analyze_with_image_routing(
         let archive_extension = monazip.format.extension();
         if requested_format.is_some_and(|format| format != monazip.format) {
             return Err(AnalysisError::InvalidOptions(
-                "İstenen JPEG arşivi oluşturulamadı veya birebir doğrulanamadı. JPEG dosyasını ve ilgili kodlayıcının kurulumunu kontrol edin.",
+                "İstenen arşiv oluşturulamadı veya birebir doğrulanamadı. Dosya biçimini ve kodlayıcının kullanılabilirliğini kontrol edin.",
             ));
         }
         let (gzip, _) = run.measure(Format::Gzip, DEFLATE_LEVEL as i32, name)?;
@@ -688,6 +718,7 @@ fn analyze_with_image_routing(
                 archive_extension,
                 jpeg_xl_trial,
                 lepton_trial,
+                png_preflate_trial,
                 original_bytes: total,
                 savings_percent: statistics::savings(monazip.bytes, total),
                 gzip_gain_percent: statistics::savings(monazip.bytes, gzip.bytes)

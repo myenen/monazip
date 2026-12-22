@@ -12,7 +12,7 @@ function Metric({ label, value }: { label: string; value: string }) {
 
 function Comparison({ report }: { report: Report }) {
   const measurements = [report.monazip];
-  for (const candidate of [report.zstd, report.jpeg_xl_trial, report.lepton_trial]) {
+  for (const candidate of [report.zstd, report.jpeg_xl_trial, report.lepton_trial, report.png_preflate_trial]) {
     if (candidate && candidate.format !== report.monazip.format) measurements.push(candidate);
   }
   measurements.push(report.gzip, report.zip);
@@ -165,13 +165,14 @@ function App() {
     try {
       const path = await open({
         multiple: false, directory: false, title: "Açılacak arşivi seçin",
-        filters: [{ name: "MonaZip arşivleri", extensions: ["zst", "zstd", "jxl", "lep"] }],
+        filters: [{ name: "MonaZip arşivleri", extensions: ["zst", "zstd", "jxl", "lep", "mzpng"] }],
       });
       if (!path) return;
       const isJpegArchive = /\.(jxl|lep)$/i.test(path);
-      let suggested = path.replace(/\.(zst|zstd|jxl|lep)$/i, "");
+      let suggested = path.replace(/\.(zst|zstd|jxl|lep|mzpng)$/i, "");
       if (suggested === path || /[\\/]$/.test(suggested)) suggested = "acilan-dosya";
       if (isJpegArchive && !/\.jpe?g$/i.test(suggested)) suggested += ".jpg";
+      if (/\.mzpng$/i.test(path) && !/\.png$/i.test(suggested)) suggested += ".png";
       const destination = await save({
         title: "Açılan dosyanın konumunu seçin",
         defaultPath: suggested,
@@ -216,7 +217,7 @@ function App() {
       const extension = report.archive_extension;
       const path = await save({
         defaultPath: `${file?.name ?? "monazip"}.${extension}`,
-        filters: [{ name: { jxl: "JPEG XL", lep: "Lepton", zst: "Zstandard" }[extension], extensions: [extension] }],
+        filters: [{ name: { jxl: "JPEG XL", lep: "Lepton", mzpng: "PNG Preflate", zst: "Zstandard" }[extension], extensions: [extension] }],
       });
       if (!path) return;
       await invoke("save_archive", { path });

@@ -30,7 +30,7 @@ struct Args {
     /// Önceki blok tabanlı araştırma modunu kullan
     #[arg(long)]
     experimental: bool,
-    /// Doğrulanmış .zst, .jxl veya .lep çıktısını yeni dosyaya kaydet
+    /// Doğrulanmış .zst, .jxl, .lep veya .mzpng çıktısını yeni dosyaya kaydet
     #[arg(long, value_name = "PATH", conflicts_with = "experimental")]
     compress_to: Option<PathBuf>,
     /// Arşivi yeni bir dosyaya aç
@@ -259,6 +259,7 @@ fn run_focused(args: &Args, cancel: &AtomicBool) -> Result<(), Box<dyn std::erro
                     Some(&report.zstd),
                     report.jpeg_xl_trial.as_ref(),
                     report.lepton_trial.as_ref(),
+                    report.png_preflate_trial.as_ref(),
                 ]
                 .into_iter()
                 .flatten()
